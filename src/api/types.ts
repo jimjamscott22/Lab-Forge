@@ -120,6 +120,12 @@ export interface AttemptCard {
   stepsTotal: number;
 }
 
+/** One page of attempt history; `truncated` is true when older attempts were left out. */
+export interface AttemptHistory {
+  attempts: AttemptCard[];
+  truncated: boolean;
+}
+
 export interface DashboardSummary {
   current: AttemptCard | null;
   challengesAvailable: number;

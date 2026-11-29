@@ -47,7 +47,8 @@ challenges 1--* attempts (status) 1--* attempt_steps (status, selected_choice_id
 - **Stable step identity.** Steps have a `step_key` plus an explicit `position`.
 - **Retries are new attempts.** A partial unique index allows one `in_progress` attempt per
   challenge. Each attempt has its own notebook. History (`list_attempts`) filters by `slug`, so
-  attempts on every version of a challenge appear together; it returns at most 200, newest first.
+  attempts on every version of a challenge appear together; it returns at most 200, newest first,
+  with a `truncated` flag when older ones were left out.
 - **Constraints in the schema.** Status sets are `CHECK`ed, `completed_at` must match
   `status`, a knowledge check has exactly one correct choice (partial unique index), and
   every reference has an explicit `ON DELETE`.

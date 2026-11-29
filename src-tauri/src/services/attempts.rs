@@ -16,7 +16,7 @@ use crate::models::progress::*;
 use crate::repositories::{challenges as challenge_repo, progress as repo};
 
 const RECENT_ATTEMPTS: i64 = 5;
-/// Most attempts the history view returns; the UI says when it hits this.
+/// Most attempts the history view returns; `AttemptHistory::truncated` says when more exist.
 pub const HISTORY_LIMIT: i64 = 200;
 
 pub async fn start(pool: &SqlitePool, challenge_id: i64) -> AppResult<AttemptView> {
@@ -176,7 +176,7 @@ pub async fn dashboard(pool: &SqlitePool) -> AppResult<DashboardSummary> {
 
 /// Every attempt, newest first. With a challenge id, every version of that challenge's
 /// slug is included, so a retry after a content update still shows the older attempts.
-pub async fn history(pool: &SqlitePool, challenge_id: Option<i64>) -> AppResult<Vec<AttemptCard>> {
+pub async fn history(pool: &SqlitePool, challenge_id: Option<i64>) -> AppResult<AttemptHistory> {
     let mut conn = pool.acquire().await?;
     let slug = match challenge_id {
         Some(id) => Some(
@@ -186,7 +186,14 @@ pub async fn history(pool: &SqlitePool, challenge_id: Option<i64>) -> AppResult<
         ),
         None => None,
     };
-    repo::history_cards(&mut conn, slug.as_deref(), HISTORY_LIMIT).await
+    // Fetch one extra row to learn whether anything was left out.
+    let mut attempts = repo::history_cards(&mut conn, slug.as_deref(), HISTORY_LIMIT + 1).await?;
+    let truncated = attempts.len() as i64 > HISTORY_LIMIT;
+    attempts.truncate(HISTORY_LIMIT as usize);
+    Ok(AttemptHistory {
+        attempts,
+        truncated,
+    })
 }
 
 #[cfg(test)]
@@ -548,7 +555,7 @@ mod tests {
             .await
             .unwrap();
 
-        let cards = history(&db.pool, None).await.unwrap();
+        let cards = history(&db.pool, None).await.unwrap().attempts;
         assert_eq!(
             cards.iter().map(|c| c.attempt_id).collect::<Vec<_>>(),
             vec![retry.attempt.id, first]
@@ -608,7 +615,7 @@ mod tests {
         start(&db.pool, v2).await.unwrap();
 
         for id in [v1, v2] {
-            let cards = history(&db.pool, Some(id)).await.unwrap();
+            let cards = history(&db.pool, Some(id)).await.unwrap().attempts;
             assert_eq!(
                 cards
                     .iter()
@@ -645,12 +652,12 @@ mod tests {
         let on_bundled = start(&db.pool, bundled).await.unwrap().attempt.id;
         start(&db.pool, custom).await.unwrap();
 
-        let filtered = history(&db.pool, Some(bundled)).await.unwrap();
+        let filtered = history(&db.pool, Some(bundled)).await.unwrap().attempts;
         assert_eq!(
             filtered.iter().map(|c| c.attempt_id).collect::<Vec<_>>(),
             vec![on_bundled]
         );
-        assert_eq!(history(&db.pool, None).await.unwrap().len(), 2);
+        assert_eq!(history(&db.pool, None).await.unwrap().attempts.len(), 2);
     }
 
     #[tokio::test]
@@ -663,27 +670,44 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn history_is_capped_at_the_limit() {
-        let db = fresh().await;
-        let cid = setup(&db.pool).await;
+    /// Inserts `count` completed attempts directly; returns the highest attempt id.
+    async fn insert_completed_attempts(pool: &SqlitePool, challenge_id: i64, count: i64) -> i64 {
         sqlx::query(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2) \
              INSERT INTO attempts (challenge_id, status, completed_at) \
              SELECT ?1, 'completed', strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM n",
         )
-        .bind(cid)
-        .bind(HISTORY_LIMIT + 1)
-        .execute(&db.pool)
+        .bind(challenge_id)
+        .bind(count)
+        .execute(pool)
         .await
         .unwrap();
-        let max_id: i64 = sqlx::query_scalar("SELECT MAX(id) FROM attempts")
-            .fetch_one(&db.pool)
+        sqlx::query_scalar("SELECT MAX(id) FROM attempts")
+            .fetch_one(pool)
             .await
-            .unwrap();
+            .unwrap()
+    }
 
-        let cards = history(&db.pool, None).await.unwrap();
-        assert_eq!(cards.len(), HISTORY_LIMIT as usize);
-        assert_eq!(cards[0].attempt_id, max_id);
+    #[tokio::test]
+    async fn history_is_capped_at_the_limit_and_says_so() {
+        let db = fresh().await;
+        let cid = setup(&db.pool).await;
+        let max_id = insert_completed_attempts(&db.pool, cid, HISTORY_LIMIT + 1).await;
+
+        let page = history(&db.pool, None).await.unwrap();
+        assert_eq!(page.attempts.len(), HISTORY_LIMIT as usize);
+        assert_eq!(page.attempts[0].attempt_id, max_id);
+        assert!(page.truncated);
+    }
+
+    #[tokio::test]
+    async fn history_at_exactly_the_limit_is_not_truncated() {
+        let db = fresh().await;
+        let cid = setup(&db.pool).await;
+        insert_completed_attempts(&db.pool, cid, HISTORY_LIMIT).await;
+
+        let page = history(&db.pool, None).await.unwrap();
+        assert_eq!(page.attempts.len(), HISTORY_LIMIT as usize);
+        assert!(!page.truncated);
     }
 }

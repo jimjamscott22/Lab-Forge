@@ -76,6 +76,14 @@ pub struct AttemptCard {
     pub steps_total: i64,
 }
 
+/// One page of attempt history. `truncated` is true when older attempts were left out.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttemptHistory {
+    pub attempts: Vec<AttemptCard>,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSummary {

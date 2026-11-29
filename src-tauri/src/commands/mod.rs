@@ -11,7 +11,7 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::error::{AppError, AppResult};
 use crate::models::challenge::{ChallengeDetail, ChallengeSummary, CustomChallengeInput};
-use crate::models::progress::{AttemptCard, AttemptView, DashboardSummary, Note, StepOutcome};
+use crate::models::progress::{AttemptHistory, AttemptView, DashboardSummary, Note, StepOutcome};
 use crate::services::{attempts, challenges, links};
 
 pub struct AppState {
@@ -114,7 +114,7 @@ pub async fn get_dashboard(state: State<'_, AppState>) -> AppResult<DashboardSum
 pub async fn list_attempts(
     state: State<'_, AppState>,
     challenge_id: Option<i64>,
-) -> AppResult<Vec<AttemptCard>> {
+) -> AppResult<AttemptHistory> {
     attempts::history(&state.pool, challenge_id).await
 }
 

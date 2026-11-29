@@ -10,7 +10,10 @@ vi.mock("../api/client", async (importOriginal) => {
   return { ...original, api: { ...original.api, ...mocks } };
 });
 
-import { History, HISTORY_LIMIT } from "./History";
+import { History } from "./History";
+import type { AttemptCard } from "../api/types";
+
+const page = (attempts: AttemptCard[], truncated = false) => ({ attempts, truncated });
 
 beforeEach(() => mocks.listAttempts.mockReset());
 
@@ -25,7 +28,7 @@ const done = attemptCard({ attemptId: 7, challengeVersion: 2 });
 
 describe("History", () => {
   it("lists attempts newest first and opens one", async () => {
-    mocks.listAttempts.mockResolvedValue([open, done]);
+    mocks.listAttempts.mockResolvedValue(page([open, done]));
     const navigate = vi.fn();
     const user = userEvent.setup();
     render(<History navigate={navigate} />);
@@ -44,7 +47,7 @@ describe("History", () => {
   });
 
   it("filters to one challenge and offers all attempts", async () => {
-    mocks.listAttempts.mockResolvedValue([done]);
+    mocks.listAttempts.mockResolvedValue(page([done]));
     const navigate = vi.fn();
     const user = userEvent.setup();
     render(<History challengeId={1} navigate={navigate} />);
@@ -57,7 +60,7 @@ describe("History", () => {
   });
 
   it("explains an empty history", async () => {
-    mocks.listAttempts.mockResolvedValue([]);
+    mocks.listAttempts.mockResolvedValue(page([]));
     const navigate = vi.fn();
     const user = userEvent.setup();
     render(<History navigate={navigate} />);
@@ -84,14 +87,34 @@ describe("History", () => {
 
   it("says when only the most recent attempts are shown", async () => {
     const many = (n: number) => Array.from({ length: n }, (_, i) => attemptCard({ attemptId: i + 1 }));
-    mocks.listAttempts.mockResolvedValue(many(HISTORY_LIMIT));
+    mocks.listAttempts.mockResolvedValue(page(many(200), true));
     const { unmount } = render(<History navigate={vi.fn()} />);
     expect(await screen.findByText("Showing the 200 most recent attempts.")).toBeInTheDocument();
     unmount();
 
-    mocks.listAttempts.mockResolvedValue(many(HISTORY_LIMIT - 1));
+    // Exactly 200 with nothing left out: no notice.
+    mocks.listAttempts.mockResolvedValue(page(many(200)));
     render(<History navigate={vi.fn()} />);
     await screen.findByRole("heading", { name: "Attempt history" });
-    expect(screen.queryByText("Showing the 200 most recent attempts.")).not.toBeInTheDocument();
+    expect(screen.queryByText(/most recent attempts/)).not.toBeInTheDocument();
+  });
+
+  it("explains an empty history for one challenge", async () => {
+    mocks.listAttempts.mockResolvedValue(page([]));
+    render(<History challengeId={3} navigate={vi.fn()} />);
+    expect(await screen.findByText("No attempts on this challenge yet.")).toBeInTheDocument();
+    expect(screen.queryByText("You have not started any attempts yet.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show all attempts" })).toBeInTheDocument();
+  });
+
+  it("never shows the previous list while switching to all attempts", async () => {
+    mocks.listAttempts.mockResolvedValueOnce(page([done]));
+    const { rerender } = render(<History challengeId={1} navigate={vi.fn()} />);
+    await screen.findByRole("heading", { name: "Attempt history: Read a DNS timeout and retry" });
+
+    mocks.listAttempts.mockReturnValueOnce(new Promise(() => {}));
+    rerender(<History navigate={vi.fn()} />);
+    expect(screen.getByRole("status")).toHaveTextContent("Loading attempt history");
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
   });
 });

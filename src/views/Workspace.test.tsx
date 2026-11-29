@@ -244,6 +244,12 @@ describe("Workspace: finished attempt", () => {
     expect(navigate).toHaveBeenCalledWith({ name: "attempt", attemptId: 8 });
   });
 
+  it("in-progress attempt links to its challenge history", async () => {
+    const { user, navigate } = renderWorkspace(attemptView({ done: 1 }));
+    await user.click(await screen.findByRole("button", { name: "Attempt history" }));
+    expect(navigate).toHaveBeenCalledWith({ name: "history", challengeId: 1 });
+  });
+
   it("finished attempt links to its challenge history", async () => {
     const { user, navigate } = renderWorkspace(
       attemptView({ done: 4, status: "completed", note: "Old attempt note" }),

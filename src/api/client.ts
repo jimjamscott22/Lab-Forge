@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
-  AttemptCard,
+  AttemptHistory,
   AttemptView,
   ChallengeDetail,
   ChallengeSummary,
@@ -60,7 +60,7 @@ interface Commands {
   };
   save_note: { args: { attemptId: number; bodyMd: string }; result: Note };
   get_dashboard: { args: Record<string, never>; result: DashboardSummary };
-  list_attempts: { args: { challengeId: number | null }; result: AttemptCard[] };
+  list_attempts: { args: { challengeId: number | null }; result: AttemptHistory };
   open_external_link: { args: { url: string }; result: void };
 }
 

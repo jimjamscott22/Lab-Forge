@@ -95,6 +95,14 @@ export function Challenges({ navigate }: { navigate: (route: Route) => void }) {
                     Review last attempt
                   </ActionButton>
                 )}
+                {c.attemptCount > 0 && (
+                  <ActionButton
+                    label={`Attempt history: ${c.title}`}
+                    onClick={() => navigate({ name: "history", challengeId: c.id })}
+                  >
+                    Attempt history
+                  </ActionButton>
+                )}
               </div>
               {startError?.id === c.id && (
                 <p role="alert" className="mt-2 text-clay-400">
