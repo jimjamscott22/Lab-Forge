@@ -60,6 +60,19 @@ describe("Challenges", () => {
     expect(navigate).toHaveBeenLastCalledWith({ name: "attempt", attemptId: 4 });
   });
 
+  it("links to a challenge's attempt history once it has attempts", async () => {
+    mocks.listChallenges.mockResolvedValue([
+      challengeSummary({ attemptCount: 2, latestAttemptStatus: "completed", latestAttemptId: 4 }),
+      challengeSummary({ id: 2, title: "Untouched exercise", attemptCount: 0 }),
+    ]);
+    const navigate = vi.fn();
+    const user = userEvent.setup();
+    render(<Challenges navigate={navigate} />);
+    await user.click(await screen.findByRole("button", { name: "Attempt history: Read a DNS timeout and retry" }));
+    expect(navigate).toHaveBeenCalledWith({ name: "history", challengeId: 1 });
+    expect(screen.queryByRole("button", { name: "Attempt history: Untouched exercise" })).not.toBeInTheDocument();
+  });
+
   it("shows the reason when an attempt cannot start", async () => {
     mocks.listChallenges.mockResolvedValue([challengeSummary()]);
     mocks.startAttempt.mockRejectedValue(new AppError("conflict", "This challenge already has an attempt in progress. Resume it instead."));

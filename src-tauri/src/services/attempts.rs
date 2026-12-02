@@ -16,6 +16,8 @@ use crate::models::progress::*;
 use crate::repositories::{challenges as challenge_repo, progress as repo};
 
 const RECENT_ATTEMPTS: i64 = 5;
+/// Most attempts the history view returns; `AttemptHistory::truncated` says when more exist.
+pub const HISTORY_LIMIT: i64 = 200;
 
 pub async fn start(pool: &SqlitePool, challenge_id: i64) -> AppResult<AttemptView> {
     let mut tx = pool.begin().await?;
@@ -169,6 +171,28 @@ pub async fn dashboard(pool: &SqlitePool) -> AppResult<DashboardSummary> {
         attempts_completed: repo::count_attempts_with_status(&mut conn, AttemptStatus::Completed)
             .await?,
         recent: repo::recent_cards(&mut conn, RECENT_ATTEMPTS).await?,
+    })
+}
+
+/// Every attempt, newest first. With a challenge id, every version of that challenge's
+/// slug is included, so a retry after a content update still shows the older attempts.
+pub async fn history(pool: &SqlitePool, challenge_id: Option<i64>) -> AppResult<AttemptHistory> {
+    let mut conn = pool.acquire().await?;
+    let slug = match challenge_id {
+        Some(id) => Some(
+            challenge_repo::slug_of(&mut conn, id)
+                .await?
+                .ok_or(AppError::NotFound("Challenge"))?,
+        ),
+        None => None,
+    };
+    // Fetch one extra row to learn whether anything was left out.
+    let mut attempts = repo::history_cards(&mut conn, slug.as_deref(), HISTORY_LIMIT + 1).await?;
+    let truncated = attempts.len() as i64 > HISTORY_LIMIT;
+    attempts.truncate(HISTORY_LIMIT as usize);
+    Ok(AttemptHistory {
+        attempts,
+        truncated,
     })
 }
 
@@ -518,5 +542,172 @@ mod tests {
 
         let current = dashboard(&reopened).await.unwrap().current.unwrap();
         assert_eq!(current.attempt_id, id);
+    }
+
+    #[tokio::test]
+    async fn history_keeps_the_previous_attempt_intact_after_a_retry() {
+        let db = fresh().await;
+        let cid = setup(&db.pool).await;
+        let first = start(&db.pool, cid).await.unwrap().attempt.id;
+        finish(&db.pool, first).await;
+        let retry = start(&db.pool, cid).await.unwrap();
+        complete_step(&db.pool, retry.attempt.id, step_ids(&retry)[0], None)
+            .await
+            .unwrap();
+
+        let cards = history(&db.pool, None).await.unwrap().attempts;
+        assert_eq!(
+            cards.iter().map(|c| c.attempt_id).collect::<Vec<_>>(),
+            vec![retry.attempt.id, first]
+        );
+        assert_eq!(
+            (cards[0].status, cards[0].steps_completed),
+            (AttemptStatus::InProgress, 1)
+        );
+        assert_eq!(
+            (
+                cards[1].status,
+                cards[1].steps_completed,
+                cards[1].steps_total
+            ),
+            (AttemptStatus::Completed, 4, 4)
+        );
+        assert_eq!(cards[1].challenge_version, 1);
+        save_note(&db.pool, retry.attempt.id, "Retry note")
+            .await
+            .unwrap();
+        assert_eq!(
+            get(&db.pool, first).await.unwrap().note.unwrap().body_md,
+            "Packet 4 retried packet 3."
+        );
+        assert_eq!(
+            get(&db.pool, retry.attempt.id)
+                .await
+                .unwrap()
+                .note
+                .unwrap()
+                .body_md,
+            "Retry note"
+        );
+    }
+
+    #[tokio::test]
+    async fn history_for_a_challenge_includes_every_version_of_its_slug() {
+        let db = fresh().await;
+        let v1 = setup(&db.pool).await;
+        let first = start(&db.pool, v1).await.unwrap().attempt.id;
+        finish(&db.pool, first).await;
+
+        // Ship v2 of the same exercise, as the version-preservation test does.
+        let bundled = crate::content::bundled_challenges().unwrap().remove(0);
+        let draft = crate::services::validation::normalize(bundled.draft);
+        let mut conn = db.pool.acquire().await.unwrap();
+        let v2 = challenge_repo::insert(
+            &mut conn,
+            crate::models::challenge::ChallengeSource::Bundled,
+            &bundled.slug,
+            2,
+            &draft,
+        )
+        .await
+        .unwrap();
+        drop(conn);
+        start(&db.pool, v2).await.unwrap();
+
+        for id in [v1, v2] {
+            let cards = history(&db.pool, Some(id)).await.unwrap().attempts;
+            assert_eq!(
+                cards
+                    .iter()
+                    .map(|c| c.challenge_version)
+                    .collect::<Vec<_>>(),
+                vec![2, 1]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn history_for_a_challenge_excludes_other_challenges() {
+        use crate::models::challenge::{CustomChallengeInput, CustomStepInput, Difficulty};
+        let db = fresh().await;
+        let bundled = setup(&db.pool).await;
+        let custom = crate::services::challenges::create_custom(
+            &db.pool,
+            CustomChallengeInput {
+                title: "My own exercise".into(),
+                summary: "A summary".into(),
+                difficulty: Difficulty::Beginner,
+                objectives_md: "Learn".into(),
+                steps: vec![CustomStepInput {
+                    title: "Step".into(),
+                    instructions_md: "Do".into(),
+                    completion_criteria: "Done".into(),
+                    hint: None,
+                }],
+            },
+        )
+        .await
+        .unwrap()
+        .id;
+        let on_bundled = start(&db.pool, bundled).await.unwrap().attempt.id;
+        start(&db.pool, custom).await.unwrap();
+
+        let filtered = history(&db.pool, Some(bundled)).await.unwrap().attempts;
+        assert_eq!(
+            filtered.iter().map(|c| c.attempt_id).collect::<Vec<_>>(),
+            vec![on_bundled]
+        );
+        assert_eq!(history(&db.pool, None).await.unwrap().attempts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn history_for_an_unknown_challenge_is_not_found() {
+        let db = fresh().await;
+        setup(&db.pool).await;
+        assert!(matches!(
+            history(&db.pool, Some(9_999)).await,
+            Err(AppError::NotFound("Challenge"))
+        ));
+    }
+
+    /// Inserts `count` completed attempts directly; returns the highest attempt id.
+    async fn insert_completed_attempts(pool: &SqlitePool, challenge_id: i64, count: i64) -> i64 {
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2) \
+             INSERT INTO attempts (challenge_id, status, completed_at) \
+             SELECT ?1, 'completed', strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM n",
+        )
+        .bind(challenge_id)
+        .bind(count)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query_scalar("SELECT MAX(id) FROM attempts")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn history_is_capped_at_the_limit_and_says_so() {
+        let db = fresh().await;
+        let cid = setup(&db.pool).await;
+        let max_id = insert_completed_attempts(&db.pool, cid, HISTORY_LIMIT + 1).await;
+
+        let page = history(&db.pool, None).await.unwrap();
+        assert_eq!(page.attempts.len(), HISTORY_LIMIT as usize);
+        assert_eq!(page.attempts[0].attempt_id, max_id);
+        assert!(page.truncated);
+    }
+
+    #[tokio::test]
+    async fn history_at_exactly_the_limit_is_not_truncated() {
+        let db = fresh().await;
+        let cid = setup(&db.pool).await;
+        insert_completed_attempts(&db.pool, cid, HISTORY_LIMIT).await;
+
+        let page = history(&db.pool, None).await.unwrap();
+        assert_eq!(page.attempts.len(), HISTORY_LIMIT as usize);
+        assert!(!page.truncated);
     }
 }

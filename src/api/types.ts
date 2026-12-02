@@ -112,11 +112,18 @@ export interface AttemptCard {
   attemptId: number;
   challengeId: number;
   challengeTitle: string;
+  challengeVersion: number;
   status: AttemptStatus;
   startedAt: string;
   completedAt: string | null;
   stepsCompleted: number;
   stepsTotal: number;
+}
+
+/** One page of attempt history; `truncated` is true when older attempts were left out. */
+export interface AttemptHistory {
+  attempts: AttemptCard[];
+  truncated: boolean;
 }
 
 export interface DashboardSummary {

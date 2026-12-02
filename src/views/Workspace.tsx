@@ -113,6 +113,15 @@ function WorkspaceLoaded({ initial, navigate }: { initial: AttemptView; navigate
         >
           Back to challenges
         </button>
+        {!finished && (
+          <button
+            type="button"
+            onClick={() => navigate({ name: "history", challengeId: attempt.challengeId })}
+            className="mb-2 ml-3 rounded px-1 text-moss-300 underline underline-offset-4 hover:bg-ink-800"
+          >
+            Attempt history
+          </button>
+        )}
         <h1 className="text-3xl font-bold">{challenge.title}</h1>
         <p className="mt-1 text-mist">
           {difficultyLabel[challenge.difficulty]} difficulty. Attempt started {formatDateTime(attempt.startedAt)}.
@@ -160,6 +169,13 @@ function WorkspaceLoaded({ initial, navigate }: { initial: AttemptView; navigate
                   className="rounded bg-moss-400 px-4 py-2 font-bold text-ink-950 hover:bg-moss-300"
                 >
                   Start another attempt
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate({ name: "history", challengeId: attempt.challengeId })}
+                  className="rounded border border-ink-600 px-4 py-2 hover:bg-ink-800"
+                >
+                  View attempt history
                 </button>
                 <button
                   type="button"
