@@ -40,7 +40,7 @@
 2. **A path that names a challenge that does not exist** stops seeding with a `Content` error naming the path and the slug. It must not seed a broken path silently. — Task 2 `seeding_rejects_a_path_with_an_unknown_challenge`.
 3. **Retrying a step that is already done** keeps the step and the path complete while the new attempt is in progress. — Task 3 `a_retry_does_not_undo_path_progress`.
 4. **A stale or unknown path id** returns `not_found`, and the view shows the message with Try again, not a blank pane. — Task 3 `unknown_path_is_not_found`, Task 4 `shows the error when a path cannot load`.
-5. **Starting a step that already has an open attempt** offers Resume instead of hitting the "already in progress" conflict. — Task 4 `offers Resume for a step with an open attempt`.
+5. **A step that already has an open attempt** offers Resume instead of hitting the "already in progress" conflict. This includes a completed step that is being retried, where Review must open the completed attempt, not the open retry. — Task 4 `offers Resume for a step with an open attempt` and `offers Resume, not Start again, for a completed step with an open retry`.
 
 ---
 
@@ -163,7 +163,10 @@ CREATE TABLE learning_path_steps (
     - `challenge_id: i64`: the **newest** version's id
     - `challenge_title: String`, `difficulty: Difficulty`
     - `status: PathStepStatus`
-    - `latest_attempt_id: Option<i64>`: newest attempt on any version of the slug
+    - `open_attempt_id: Option<i64>`: the `in_progress` attempt on any version of the slug, if one exists
+    - `last_completed_attempt_id: Option<i64>`: the most recently completed attempt on any version of the slug
+
+    Keep these two separate from `status`. A completed step can also have an open retry, and the UI must offer Resume for it, not Review or Start again.
   - `PathSummary { id, slug, title, summary, steps_total: i64, steps_completed: i64 }`
   - `PathDetail { id, slug, title, summary, steps: Vec<PathStep>, completed: bool, next_position: Option<i64> }`
   - `services::paths::list(pool) -> AppResult<Vec<PathSummary>>`: newest version of each path slug, ordered by title.
@@ -180,8 +183,8 @@ CREATE TABLE learning_path_steps (
 - [ ] **Step 1: Write the failing tests** in `services/paths.rs` (seed challenges, then paths; drive attempts with `services::attempts` and the `finish` approach from its tests; lift `finish` into a `pub(crate)` `#[cfg(test)]` helper in `attempts.rs`):
   - `new_path_has_no_progress`: `get` shows 2 steps `[NotStarted, NotStarted]`, `completed == false` and `next_position == Some(1)`. `list` shows `steps_completed == 0` and `steps_total == 2`.
   - `completing_every_step_completes_the_path`: start and finish both challenges. `get` then shows both steps `Completed`, `completed == true` and `next_position == None`, and `list` shows `steps_completed == 2`.
-  - `an_open_attempt_marks_the_step_in_progress`: start step 2's challenge without finishing it. Step 2 is `InProgress`, `latest_attempt_id` is that attempt, and `next_position == Some(1)`.
-  - `a_retry_does_not_undo_path_progress`: finish step 1, then start it again. Step 1 is still `Completed`, and its `latest_attempt_id` is the new attempt.
+  - `an_open_attempt_marks_the_step_in_progress`: start step 2's challenge without finishing it. Step 2 is `InProgress`, `open_attempt_id` is that attempt, `last_completed_attempt_id` is `None`, and `next_position == Some(1)`.
+  - `a_retry_does_not_undo_path_progress`: finish step 1, then start it again. Step 1 is still `Completed`. Its `open_attempt_id` is the new attempt, and its `last_completed_attempt_id` is the first one.
   - `path_progress_counts_a_completed_older_version`: finish DNS v1, then insert DNS v2 the way `new_bundled_version_keeps_the_definition_saved_attempts_use` does. Step 1 is `Completed`, and its `challenge_id` is the v2 id.
   - `unknown_path_is_not_found`: `get(pool, 9_999)` returns `Err(AppError::NotFound("Learning path"))`.
 - [ ] **Step 2: Run `cargo test services::paths`.** Expected: compile errors (`get` / `list` are missing).
@@ -216,10 +219,10 @@ CREATE TABLE learning_path_steps (
   - its challenge title and difficulty
   - a status in text: "Not started", "In progress" or "Done"
   - "Next up" on the `nextPosition` step
-- **Step actions:**
-  - `not_started`: **Start** calls `api.startAttempt(challengeId)` and then navigates to the attempt.
-  - `in_progress`: **Resume** navigates to `latestAttemptId`.
-  - `completed`: **Review** navigates to `latestAttemptId`, and **Start again** starts a new attempt.
+- **Step actions.** These follow the attempt ids, not `status`:
+  - If `openAttemptId` is set: **Resume** navigates to it. There is no Start or Start again, because the backend allows only one open attempt per challenge.
+  - Otherwise: **Start** (`not_started`) or **Start again** (`completed`) calls `api.startAttempt(challengeId)`, then navigates to the new attempt.
+  - If `lastCompletedAttemptId` is set: **Review** navigates to it.
   - A start error shows in a `role="alert"` next to that step.
 - **Completed paths.** Show the heading "Path complete".
 
@@ -227,7 +230,8 @@ CREATE TABLE learning_path_steps (
   - `lists paths with progress and opens one`: shows "1 of 2 steps done", and clicking the path's button navigates to `{ name: "paths", pathId: 1 }`.
   - `shows ordered steps with status text and Next up`: the detail has steps `[completed, not_started]`. Two `listitem`s inside the `list`, in order, with "Done" and "Not started", and "Next up" inside the second.
   - `starts the next step and opens the attempt`: **Start** on step 2 calls `startAttempt(2)` and navigates to `{ name: "attempt", attemptId: 30 }`.
-  - `offers Resume for a step with an open attempt`: an `in_progress` step with `latestAttemptId: 12`. **Resume** navigates to attempt 12, and `startAttempt` is not called.
+  - `offers Resume for a step with an open attempt`: an `in_progress` step with `openAttemptId: 12`. **Resume** navigates to attempt 12, and `startAttempt` is not called.
+  - `offers Resume, not Start again, for a completed step with an open retry`: a `completed` step with `openAttemptId: 14` and `lastCompletedAttemptId: 9`. It shows **Resume**, which goes to attempt 14, and **Review**, which goes to attempt 9. **Start again** is absent.
   - `announces a completed path`: `completed: true` shows the heading "Path complete", with no "Next up".
   - `shows the error when a path cannot load`: queue `getPath.mockRejectedValueOnce` twice (persistent `mockRejectedValue` trips Vitest 5; see the attempt-history ledger). The alert shows the message, and **Try again** reloads.
 - [ ] **Step 2: Run `pnpm test src/views/Paths.test.tsx src/api/client.test.ts`.** Expected: FAIL, because `./Paths` can't be resolved.
